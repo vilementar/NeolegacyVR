@@ -112,14 +112,23 @@ void Options::init()
     sound = 1;
     sensitivity = 0.5f;
     invertYMouse = false;
+#ifdef __ANDROID__
+    // Use FAR render distance in VR with Fixed Foveated Rendering + state caching + clouds off.
     viewDistance = 0;
+#else
+    viewDistance = 0;
+#endif
     bobView = true;
     anaglyph3d = false;
     advancedOpengl = false;
     framerateLimit = 0;
     fancyGraphics = true;
     ambientOcclusion = true;
+#ifdef __ANDROID__
+	renderClouds = false;
+#else
 	renderClouds = true;
+#endif
     skin = L"Default";
 
     keyUp = new KeyMapping(L"key.forward", Keyboard::KEY_W);

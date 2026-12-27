@@ -120,9 +120,13 @@ void VRGuiRaycast::Initialize(int screenWidth, int screenHeight) {
         "precision mediump float;\n"
         "in vec2 vTexCoord;\n"
         "uniform sampler2D uTexture;\n"
+        "uniform vec3 uTint;\n"
+        "uniform int uCutout;\n"
         "out vec4 FragColor;\n"
         "void main() {\n"
-        "    FragColor = texture(uTexture, vTexCoord);\n"
+        "    vec4 c = texture(uTexture, vTexCoord);\n"
+        "    if (uCutout != 0 && c.a < 0.1) discard;\n"
+        "    FragColor = vec4(c.rgb * uTint, c.a);\n"
         "}\n";
 
     GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc, "Quad VS");
@@ -130,6 +134,11 @@ void VRGuiRaycast::Initialize(int screenWidth, int screenHeight) {
     m_shaderProgram = LinkProgram(vs, fs, "Quad Shader");
     glDeleteShader(vs);
     glDeleteShader(fs);
+    if (m_shaderProgram) {
+        RealGLES::UseProgram(m_shaderProgram);
+        glUniform3f(RealGLES::GetUniformLocation(m_shaderProgram, "uTint"), 1.0f, 1.0f, 1.0f);
+        RealGLES::Uniform1i(RealGLES::GetUniformLocation(m_shaderProgram, "uCutout"), 0);
+    }
 
     // 2. Create shader for 3D laser pointer
     const char* laserVs = 
@@ -529,10 +538,10 @@ void VRGuiRaycast::RenderLaserPointerRel(const Vector3& relOrigin, const Vector3
     laserVerts.insert(laserVerts.end(), { relOrigin.x - perp2.x, relOrigin.y - perp2.y, relOrigin.z - perp2.z, 0.1f, 0.7f, 1.0f, 0.8f });
     laserVerts.insert(laserVerts.end(), { relEnd.x, relEnd.y, relEnd.z, 0.0f, 0.5f, 1.0f, 0.6f });
 
-    // Reticle cursor circle on UI quad
+    // Precise centered crosshair at the exact raycast hit point on the UI quad.
     if (hasHit) {
-        float r = 0.025f;
-        const int ringSegments = 24;
+        float r = 0.012f;
+        const int ringSegments = 16;
         for (int i = 0; i < ringSegments; ++i) {
             float a0 = (float)i / ringSegments * 6.2831853f;
             float a1 = (float)(i + 1) / ringSegments * 6.2831853f;
@@ -540,11 +549,11 @@ void VRGuiRaycast::RenderLaserPointerRel(const Vector3& relOrigin, const Vector3
             Vector3 p0 = relEnd + (m_quadRight * cosf(a0) + m_quadUp * sinf(a0)) * r;
             Vector3 p1 = relEnd + (m_quadRight * cosf(a1) + m_quadUp * sinf(a1)) * r;
 
-            laserVerts.insert(laserVerts.end(), { p0.x, p0.y, p0.z, 1.0f, 0.95f, 0.2f, 1.0f });
-            laserVerts.insert(laserVerts.end(), { p1.x, p1.y, p1.z, 1.0f, 0.95f, 0.2f, 1.0f });
+            laserVerts.insert(laserVerts.end(), { p0.x, p0.y, p0.z, 0.85f, 0.95f, 1.0f, 0.85f });
+            laserVerts.insert(laserVerts.end(), { p1.x, p1.y, p1.z, 0.85f, 0.95f, 1.0f, 0.85f });
         }
 
-        // Center crosshair dot
+        // Exact center '+' crosshair
         float cr = 0.006f;
         laserVerts.insert(laserVerts.end(), { relEnd.x - cr * m_quadRight.x, relEnd.y - cr * m_quadRight.y, relEnd.z - cr * m_quadRight.z, 1.0f, 1.0f, 1.0f, 1.0f });
         laserVerts.insert(laserVerts.end(), { relEnd.x + cr * m_quadRight.x, relEnd.y + cr * m_quadRight.y, relEnd.z + cr * m_quadRight.z, 1.0f, 1.0f, 1.0f, 1.0f });
@@ -729,15 +738,20 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
     int heldItemCount,
     const char* heldItemName,
     const char* heldItemDesc,
-    bool isCreative
+    bool isCreative,
+    float handBrightness
 ) {
     // Ręce i wrist HUD rysują się bezpośrednio do bufora oka — nie zależą od FBO Iggy ani od m_menuOpen.
     // Kod wywołujący w main.cpp (showHands) już obsługuje całą logikę kiedy rysować (gra aktywna,
     // gracz żyje, brak menu pauzy). Usunięcie tego guardu naprawia niewidoczność rąk w grze.
     RealGLES::UseProgram(m_shaderProgram);
+    GLint locTint = RealGLES::GetUniformLocation(m_shaderProgram, "uTint");
+    GLint locCutout = RealGLES::GetUniformLocation(m_shaderProgram, "uCutout");
     RealGLES::UniformMatrix4fv(RealGLES::GetUniformLocation(m_shaderProgram, "uMVP"), 1, GL_FALSE, viewProj.m);
     RealGLES::ActiveTexture(GL_TEXTURE0);
     RealGLES::Uniform1i(RealGLES::GetUniformLocation(m_shaderProgram, "uTexture"), 0);
+    glUniform3f(locTint, handBrightness, handBrightness, handBrightness);
+    RealGLES::Uniform1i(locCutout, 0);
 
     // 1. Steve Skin Arms (Left and Right)
     if (skinTex > 0) {
@@ -773,6 +787,9 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
     }
 
     // 2. Left Wrist HUD (Hotbar, Active Selection, Exp Bar, Hearts & Hunger, Item Textures & Name)
+    // Keep wrist HUD full-bright (readable in caves and at night).
+    glUniform3f(locTint, 1.0f, 1.0f, 1.0f);
+    RealGLES::Uniform1i(locCutout, 0);
     if (leftCtrl.isActive) {
         Vector3 fwd = leftCtrl.forward.Normalized();
         Vector3 up = leftCtrl.orientation.TransformDirection(Vector3(0.0f, 1.0f, 0.0f)).Normalized();
@@ -1065,10 +1082,10 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
         Vector3 up = rightCtrl.orientation.TransformDirection(Vector3(0.0f, 1.0f, 0.0f)).Normalized();
         Vector3 right = rightCtrl.orientation.TransformDirection(Vector3(1.0f, 0.0f, 0.0f)).Normalized();
 
-        Vector3 itemPos = rightCtrl.position + fwd * 0.08f + up * 0.04f + right * 0.02f;
-        Vector3 iRight = (right * 0.707f + up * 0.707f).Normalized();
-        Vector3 iUp = (right * -0.707f + up * 0.707f).Normalized();
-        Vector3 iFwd = fwd;
+        Vector3 itemPos = rightCtrl.position + fwd * 0.12f + up * 0.075f + right * 0.01f;
+        Vector3 iRight = right;
+        Vector3 iUp = (up * 0.86f + fwd * 0.50f).Normalized();
+        Vector3 iFwd = (iRight.Cross(iUp)).Normalized();
 
         float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f / 16.0f, v1 = 1.0f / 16.0f;
         bool isBlock = (heldItemId < 256);
@@ -1091,8 +1108,8 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
 
         if (heldTex > 0) {
             if (!isBlock) {
-                // 2D Item (sword, pickaxe, etc.) held in hand
-                float iw = 0.065f, ih = 0.065f;
+                // 2D Item (sword, pickaxe, food, torch) upright in right hand with alpha cutout.
+                float iw = 0.11f, ih = 0.11f;
                 Vector3 P0 = itemPos - iRight * (iw * 0.5f) - iUp * (ih * 0.5f);
                 Vector3 P1 = itemPos + iRight * (iw * 0.5f) - iUp * (ih * 0.5f);
                 Vector3 P2 = itemPos + iRight * (iw * 0.5f) + iUp * (ih * 0.5f);
@@ -1104,8 +1121,11 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
                 itemVerts.push_back({ P2.x, P2.y, P2.z, u1, v0 });
                 itemVerts.push_back({ P3.x, P3.y, P3.z, u0, v0 });
             } else {
-                // 3D Block cube
-                float s = 0.035f; // 7cm block
+                // 3D Block cube rotated gently forward for authentic VR readability
+                Vector3 bRight = (right * 0.85f + fwd * 0.52f).Normalized();
+                Vector3 bUp = up;
+                Vector3 bFwd = (bRight.Cross(bUp)).Normalized();
+                float s = 0.045f; // 9cm block
                 auto addFace = [&](const Vector3& p0, const Vector3& p1, const Vector3& p2, const Vector3& p3) {
                     itemVerts.push_back({ p0.x, p0.y, p0.z, u0, v1 });
                     itemVerts.push_back({ p1.x, p1.y, p1.z, u1, v1 });
@@ -1115,14 +1135,14 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
                     itemVerts.push_back({ p3.x, p3.y, p3.z, u0, v0 });
                 };
 
-                Vector3 c000 = itemPos - iRight * s - iUp * s - iFwd * s;
-                Vector3 c100 = itemPos + iRight * s - iUp * s - iFwd * s;
-                Vector3 c110 = itemPos + iRight * s + iUp * s - iFwd * s;
-                Vector3 c010 = itemPos - iRight * s + iUp * s - iFwd * s;
-                Vector3 c001 = itemPos - iRight * s - iUp * s + iFwd * s;
-                Vector3 c101 = itemPos + iRight * s - iUp * s + iFwd * s;
-                Vector3 c111 = itemPos + iRight * s + iUp * s + iFwd * s;
-                Vector3 c011 = itemPos - iRight * s + iUp * s + iFwd * s;
+                Vector3 c000 = itemPos - bRight * s - bUp * s - bFwd * s;
+                Vector3 c100 = itemPos + bRight * s - bUp * s - bFwd * s;
+                Vector3 c110 = itemPos + bRight * s + bUp * s - bFwd * s;
+                Vector3 c010 = itemPos - bRight * s + bUp * s - bFwd * s;
+                Vector3 c001 = itemPos - bRight * s - bUp * s + bFwd * s;
+                Vector3 c101 = itemPos + bRight * s - bUp * s + bFwd * s;
+                Vector3 c111 = itemPos + bRight * s + bUp * s + bFwd * s;
+                Vector3 c011 = itemPos - bRight * s + bUp * s + bFwd * s;
 
                 addFace(c010, c110, c111, c011); // Top
                 addFace(c001, c101, c100, c000); // Bottom
@@ -1134,12 +1154,20 @@ void VRGuiRaycast::RenderHandsAndWristHUD(
 
             RealGLES::Enable(GL_DEPTH_TEST);
             RealGLES::DepthMask(GL_TRUE);
-            RealGLES::Disable(GL_BLEND);
+            RealGLES::Disable(GL_CULL_FACE);
+            RealGLES::Enable(GL_BLEND);
+            RealGLES::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glUniform3f(locTint, handBrightness, handBrightness, handBrightness);
+            RealGLES::Uniform1i(locCutout, 1);
             RealGLES::BindTexture(GL_TEXTURE_2D, heldTex);
+            RealGLES::TexParam(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            RealGLES::TexParam(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             RealGLES::BindVertexArray(m_handsVao);
             RealGLES::BindBuffer(GL_ARRAY_BUFFER, m_handsVbo);
             RealGLES::BufferData(GL_ARRAY_BUFFER, itemVerts.size() * sizeof(ArmVertex), itemVerts.data(), GL_DYNAMIC_DRAW);
             RealGLES::DrawArrays(GL_TRIANGLES, 0, (GLsizei)itemVerts.size());
+            glUniform3f(locTint, 1.0f, 1.0f, 1.0f);
+            RealGLES::Uniform1i(locCutout, 0);
         }
     }
 

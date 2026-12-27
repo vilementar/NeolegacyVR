@@ -277,15 +277,38 @@ struct RuffleMovieEntry {
     int glTexH = 0;
     std::vector<uint8_t> rgbaBuf;
     std::unordered_map<std::string, bool> hiddenPlaceholders;
+    std::vector<std::string> hiddenClipNames;
+    double lastRenderTime = 0.0;
+    int lastRenderCursorX = -999;
+    int lastRenderCursorY = -999;
+    bool lastRenderClicking = false;
+    RuffleVrCustomDrawRegion cachedRegions[128];
+    int cachedRegionCount = 0;
+    int cachedOutW = 0;
+    int cachedOutH = 0;
 };
+
+extern "C" bool VR_GetMenuCursorPos(int* outX, int* outY) {
+    auto& bridge = CRIggyVRBridge::Instance();
+    if (bridge.m_lastCursorX >= 0 && bridge.m_lastCursorY >= 0) {
+        if (outX) *outX = bridge.m_lastCursorX;
+        if (outY) *outY = bridge.m_lastCursorY;
+        return true;
+    }
+    return false;
+}
 
 static std::unordered_map<void*, RuffleMovieEntry*> g_movies;
 
 static void RuffleLogCallback(int isError, const char* msg) {
     if (!msg) return;
     if (isError) {
-        LOGE("[ruffle] %s", msg);
-        WriteLogToFile("RuffleErr", msg);
+        static int s_errLogCount = 0;
+        if (s_errLogCount < 40) {
+            ++s_errLogCount;
+            LOGE("[ruffle] %s", msg);
+            WriteLogToFile("RuffleErr", msg);
+        }
     } else {
         LOGI("[ruffle] %s", msg);
     }
@@ -377,9 +400,9 @@ static bool InitRuffle() {
 
     std::vector<uint8_t> moj7, moj11;
     if (LoadFontBytes({
+            L"font\\Mojangles.ttf", L"font/Mojangles.ttf",
             L"font\\Mojang Font_7.ttf", L"font/Mojang Font_7.ttf",
-            L"Common/Media/font/Mojang Font_7.ttf",
-            L"font\\Mojangles.ttf", L"font/Mojangles.ttf" }, moj7)) {
+            L"Common/Media/font/Mojang Font_7.ttf" }, moj7)) {
         g_fontStore["Mojangles7"] = moj7;
         const char* aliases[] = {
             "Mojangles7", "Mojangles", "Mojang Font", "Mojang Font_7",
@@ -733,38 +756,74 @@ extern "C" RADEXPFUNC void RADEXPLINK IggyPlayerDraw(Iggy* f) {
     // Collect custom-draw regions from Ruffle and hide placeholder clips before rendering.
     // Note: ruffle_core::Player::custom_draw_regions() strips the "iggy_" prefix from clip names,
     // so we must hide "iggy_" + name (falling back to name itself).
-    RuffleVrCustomDrawRegion regions[128];
-    int regionCount = 0;
-    if (g_customDrawCb) {
-        regionCount = ruffle_vr_player_custom_draw_regions(e->player, regions, 128);
-        if (regionCount > 128) regionCount = 128;
-        for (int i = 0; i < regionCount; ++i) {
-            std::string rn(regions[i].name);
-            if (!rn.empty() && !e->hiddenPlaceholders[rn]) {
-                std::string iggyName = "iggy_" + rn;
-                bool hid = ruffle_vr_player_set_visible(e->player, iggyName.c_str(), iggyName.size(), 0) > 0;
-                if (!hid) {
-                    hid = ruffle_vr_player_set_visible(e->player, rn.c_str(), rn.size(), 0) > 0;
+    // Throttle expensive 1920x1080 wgpu->CPU readback to ~30 Hz when cursor state hasn't changed,
+    // reusing e->glTex and cachedRegions in between to keep VR framerate smooth in Creative/menus.
+    double nowSec = GetTimeSec();
+    bool cursorChanged = (bridge.m_lastCursorX != e->lastRenderCursorX) ||
+                         (bridge.m_lastCursorY != e->lastRenderCursorY) ||
+                         (bridge.m_lastClicking != e->lastRenderClicking);
+    bool needRuffleRender = (e->glTex == 0) || cursorChanged || ((nowSec - e->lastRenderTime) >= 0.066);
+
+    RuffleVrCustomDrawRegion* regions = e->cachedRegions;
+    int regionCount = e->cachedRegionCount;
+    int outW = e->cachedOutW;
+    int outH = e->cachedOutH;
+
+    if (needRuffleRender) {
+        if (g_customDrawCb) {
+            // ruffle_core::Player::custom_draw_regions() skips nodes with visible==false.
+            // Because we hide iggy_* placeholders before ruffle_vr_player_render(), calling
+            // custom_draw_regions() on frame 2+ returned 0 and wiped out every item icon,
+            // the 3D player paperdoll, skin previews, and the Splash text after 1 frame!
+            // Temporarily unhide our previously hidden clips to query live bounds (moving
+            // pointerIcon, scrolled slots, tab switches), then re-hide them before render().
+            for (const std::string& clipName : e->hiddenClipNames) {
+                ruffle_vr_player_set_visible(e->player, clipName.c_str(), clipName.size(), 1);
+            }
+            int newCount = ruffle_vr_player_custom_draw_regions(e->player, regions, 128);
+            if (newCount > 128) newCount = 128;
+            if (newCount > 0) {
+                for (int i = 0; i < newCount; ++i) {
+                    std::string rn(regions[i].name);
+                    if (rn.empty()) continue;
+                    std::string iggyName = "iggy_" + rn;
+                    std::string usedName;
+                    if (ruffle_vr_player_set_visible(e->player, iggyName.c_str(), iggyName.size(), 0) > 0) {
+                        usedName = iggyName;
+                    } else if (ruffle_vr_player_set_visible(e->player, rn.c_str(), rn.size(), 0) > 0) {
+                        usedName = rn;
+                    }
+                    if (!usedName.empty() && !e->hiddenPlaceholders[rn]) {
+                        e->hiddenPlaceholders[rn] = true;
+                        e->hiddenClipNames.push_back(usedName);
+                        LOGI("[Ruffle] Hid custom-draw placeholder '%s' (region '%s')", usedName.c_str(), rn.c_str());
+                    }
                 }
-                e->hiddenPlaceholders[rn] = hid;
-                if (hid) {
-                    LOGI("[Ruffle] Hid custom-draw placeholder '%s' (region '%s')", iggyName.c_str(), rn.c_str());
-                    char msg[192];
-                    snprintf(msg, sizeof(msg), "Hid placeholder '%s' (region '%s')", iggyName.c_str(), rn.c_str());
-                    WriteLogToFile("Ruffle", msg);
+                e->cachedRegionCount = newCount;
+                regionCount = newCount;
+            } else {
+                // Re-hide even if no regions returned (safety) and keep previous cachedRegions.
+                for (const std::string& clipName : e->hiddenClipNames) {
+                    ruffle_vr_player_set_visible(e->player, clipName.c_str(), clipName.size(), 0);
                 }
+                regionCount = e->cachedRegionCount;
             }
         }
-    }
 
-    int rw = e->width > 0 ? e->width : 1920;
-    int rh = e->height > 0 ? e->height : 1080;
-    size_t need = (size_t)rw * (size_t)rh * 4;
-    if (e->rgbaBuf.size() < need) e->rgbaBuf.resize(need);
+        int rw = e->width > 0 ? e->width : 1920;
+        int rh = e->height > 0 ? e->height : 1080;
+        size_t need = (size_t)rw * (size_t)rh * 4;
+        if (e->rgbaBuf.size() < need) e->rgbaBuf.resize(need);
 
-    int outW = 0, outH = 0;
-    if (!ruffle_vr_player_render(e->player, e->rgbaBuf.data(), e->rgbaBuf.size(), &outW, &outH)) {
-        return;
+        if (!ruffle_vr_player_render(e->player, e->rgbaBuf.data(), e->rgbaBuf.size(), &outW, &outH)) {
+            return;
+        }
+        e->cachedOutW = outW;
+        e->cachedOutH = outH;
+        e->lastRenderTime = nowSec;
+        e->lastRenderCursorX = bridge.m_lastCursorX;
+        e->lastRenderCursorY = bridge.m_lastCursorY;
+        e->lastRenderClicking = bridge.m_lastClicking;
     }
 
     GLint prevFBO = 0;
@@ -787,15 +846,18 @@ extern "C" RADEXPFUNC void RADEXPLINK IggyPlayerDraw(Iggy* f) {
         RealGLES::ActiveTexture(GL_TEXTURE0);
         glBindSampler(0, 0);
         RealGLES::BindTexture(GL_TEXTURE_2D, e->glTex);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        if (e->glTexW != outW || e->glTexH != outH) {
-            RealGLES::TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, outW, outH, 0, GL_RGBA, GL_UNSIGNED_BYTE, e->rgbaBuf.data());
-            e->glTexW = outW;
-            e->glTexH = outH;
-        } else {
-            RealGLES::TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, outW, outH, GL_RGBA, GL_UNSIGNED_BYTE, e->rgbaBuf.data());
+        if (needRuffleRender) {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            if (e->glTexW != outW || e->glTexH != outH) {
+                RealGLES::TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, outW, outH, 0, GL_RGBA, GL_UNSIGNED_BYTE, e->rgbaBuf.data());
+                e->glTexW = outW;
+                e->glTexH = outH;
+            } else {
+                RealGLES::TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, outW, outH, GL_RGBA, GL_UNSIGNED_BYTE, e->rgbaBuf.data());
+            }
         }
 
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glDisable(GL_SCISSOR_TEST);
@@ -821,6 +883,12 @@ extern "C" RADEXPFUNC void RADEXPLINK IggyPlayerDraw(Iggy* f) {
         // Creative/Inventory item 100% into flat u_FogColor (invisible on the grey panel).
         C4JRender::Instance().StateSetFogEnable(false);
         C4JRender::Instance().StateSetFaceCull(false);
+        C4JRender::Instance().StateSetDepthFunc(GL_LEQUAL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_SCISSOR_TEST);
+        glDepthRangef(0.0f, 1.0f);
+        glClearDepthf(1.0f);
+        glDepthFunc(GL_LEQUAL);
         RealGLES::DepthMask(GL_TRUE);
         RealGLES::Clear(GL_DEPTH_BUFFER_BIT);
         float sx = (outW > 0) ? (float)bridge.m_uiWidth / (float)outW : 1.0f;
@@ -835,15 +903,6 @@ extern "C" RADEXPFUNC void RADEXPLINK IggyPlayerDraw(Iggy* f) {
             reg.x1 = regions[i].x1 * sx;
             reg.y1 = regions[i].y1 * sy;
             reg.rgba_mul[0] = reg.rgba_mul[1] = reg.rgba_mul[2] = reg.rgba_mul[3] = 1.0f;
-            static int s_slotDiagLogs = 0;
-            if (s_slotDiagLogs < 6 && strncmp(regions[i].name, "slot_", 5) == 0) {
-                ++s_slotDiagLogs;
-                char sbuf[256];
-                snprintf(sbuf, sizeof(sbuf), "[SLOT DIAG] #%d '%s' rect=(%.1f,%.1f)-(%.1f,%.1f) out=%dx%d ui=%dx%d",
-                         s_slotDiagLogs, regions[i].name, reg.x0, reg.y0, reg.x1, reg.y1,
-                         outW, outH, bridge.m_uiWidth, bridge.m_uiHeight);
-                WriteLogToFile("Ruffle", sbuf);
-            }
             g_customDrawCb(g_customDrawData, f, &reg);
         }
         C4JRender::Instance().SetVRActive(prevVR);

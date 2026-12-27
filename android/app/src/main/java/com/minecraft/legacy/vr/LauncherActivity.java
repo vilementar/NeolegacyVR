@@ -15,6 +15,7 @@ import java.util.zip.*;
 public final class LauncherActivity extends Activity {
   private static final int PICK = 77;
   private EditText nick;
+  private EditText serverAddr;
   private LinearLayout worlds;
   private boolean pl;
   private File root() { return new File(getExternalFilesDir(null), "saves"); }
@@ -60,7 +61,19 @@ public final class LauncherActivity extends Activity {
     langRow.addView(text(s("Język: ", "Language: "), 16), new LinearLayout.LayoutParams(-2, -1));
     langRow.addView(langSpinner, new LinearLayout.LayoutParams(0, -1, 1));
     box.addView(langRow, new LinearLayout.LayoutParams(-1, 52));
-    Button play = button(s("GRAJ", "PLAY")); play.setOnClickListener(v -> startGame()); box.addView(play, new LinearLayout.LayoutParams(-1, 62));
+    Button play = button(s("GRAJ", "PLAY")); play.setOnClickListener(v -> startGame(false)); box.addView(play, new LinearLayout.LayoutParams(-1, 62));
+    // Direct Connect row for online / LAN NeoLegacy VR hosts (IP:Port)
+    LinearLayout srvRow = new LinearLayout(this);
+    srvRow.setOrientation(LinearLayout.HORIZONTAL);
+    srvRow.setGravity(Gravity.CENTER_VERTICAL);
+    serverAddr = new EditText(this); serverAddr.setSingleLine(true);
+    serverAddr.setHint(s("Serwer IP:Port (np. 192.168.1.10:25565)", "Server IP:Port (e.g. 192.168.1.10:25565)"));
+    serverAddr.setText(readServerAddr()); serverAddr.setTextColor(Color.WHITE); serverAddr.setHintTextColor(0xff9aa7b5);
+    Button connectBtn = button(s("POŁĄCZ", "CONNECT"));
+    connectBtn.setOnClickListener(v -> startGame(true));
+    srvRow.addView(serverAddr, new LinearLayout.LayoutParams(0, 56, 1));
+    srvRow.addView(connectBtn, new LinearLayout.LayoutParams(-2, 56));
+    box.addView(srvRow, new LinearLayout.LayoutParams(-1, 58));
     Button imp = button(s("IMPORTUJ ŚWIAT ZIP", "IMPORT WORLD ZIP"));
     imp.setOnClickListener(v -> { Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/zip"); startActivityForResult(i, PICK); }); box.addView(imp);
     Button exp = button(s("EKSPORTUJ OSTATNI ŚWIAT", "EXPORT LATEST WORLD")); exp.setOnClickListener(v -> exportLatestWorld()); box.addView(exp);
@@ -92,8 +105,22 @@ public final class LauncherActivity extends Activity {
       w.write(lang + " " + locale + "\n");
     } catch (Exception ignored) {}
   }
+  private String readServerAddr() { try (BufferedReader r = new BufferedReader(new FileReader(new File(getExternalFilesDir(null), "server.cfg")))) { String a = r.readLine(); return a == null ? "" : a.trim(); } catch (Exception ignored) { return ""; } }
+  private void saveServerAddr(boolean connect) {
+    File f = new File(getExternalFilesDir(null), "server.cfg");
+    String addr = serverAddr == null ? "" : serverAddr.getText().toString().trim();
+    if (!connect || addr.isEmpty()) { if (f.exists()) f.delete(); return; }
+    try (FileWriter w = new FileWriter(f)) { w.write(addr + "\n"); } catch (Exception ignored) {}
+  }
   private void saveNick() { try (FileWriter w = new FileWriter(new File(getExternalFilesDir(null), "launcher.cfg"))) { w.write(nick.getText().toString().trim() + "\n"); } catch (Exception e) { toast(s("Nie udało się zapisać nicku", "Could not save player name")); } }
-  private void startGame() { if (nick.getText().toString().trim().isEmpty()) { nick.setError(s("Wpisz nick", "Enter a player name")); return; } saveNick(); startActivity(new Intent(this, VRActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish(); }
+  private void startGame(boolean connectServer) {
+    if (nick.getText().toString().trim().isEmpty()) { nick.setError(s("Wpisz nick", "Enter a player name")); return; }
+    if (connectServer && (serverAddr == null || serverAddr.getText().toString().trim().isEmpty())) {
+      serverAddr.setError(s("Wpisz IP:Port", "Enter IP:Port")); return;
+    }
+    saveNick(); saveServerAddr(connectServer);
+    startActivity(new Intent(this, VRActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish();
+  }
   private File[] validWorlds() { File[] dirs = root().listFiles(File::isDirectory); if (dirs == null) return new File[0]; ArrayList<File> valid = new ArrayList<>(); for (File d : dirs) { File f = new File(d, "world.dat"); if (f.isFile() && f.length() > 0) valid.add(d); } valid.sort((a,b) -> Long.compare(b.lastModified(), a.lastModified())); return valid.toArray(new File[0]); }
   private void refresh() { worlds.removeAllViews(); File[] a = validWorlds(); if (a.length == 0) worlds.addView(text(s("Brak zapisanych światów", "No saved worlds"), 16)); for (File f : a) worlds.addView(text("• " + f.getName(), 17)); }
   private void exportLatestWorld() { File[] a = validWorlds(); if (a.length == 0) { toast(s("Brak świata do eksportu", "No world to export")); return; } File world = a[0]; new Thread(() -> { File out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MinecraftLegacyVR"); if (!out.exists() && !out.mkdirs()) out = new File(getExternalFilesDir(null), "exports"); if (!out.exists()) out.mkdirs(); File zipFile = new File(out, world.getName() + ".zip"); try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(zipFile))) { zipDirectory(world, world.getName(), zip); runOnUiThread(() -> toast(s("Wyeksportowano do ", "Exported to ") + zipFile.getAbsolutePath())); } catch (Exception e) { runOnUiThread(() -> toast("Export failed: " + e.getMessage())); } }).start(); }

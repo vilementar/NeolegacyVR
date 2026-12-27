@@ -73,6 +73,11 @@ bool OpenXRContext::InitEGL(android_app* app) {
     return true;
 }
 
+static bool g_hasFoveationExt = false;
+static PFN_xrCreateFoveationProfileFB g_xrCreateFoveationProfileFB = nullptr;
+static PFN_xrDestroyFoveationProfileFB g_xrDestroyFoveationProfileFB = nullptr;
+static PFN_xrUpdateSwapchainFB g_xrUpdateSwapchainFB = nullptr;
+
 bool OpenXRContext::InitInstance(android_app* app) {
     PFN_xrInitializeLoaderKHR xrInitializeLoaderKHR = nullptr;
     xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction*)&xrInitializeLoaderKHR);
@@ -89,6 +94,24 @@ bool OpenXRContext::InitInstance(android_app* app) {
         XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME,
         XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME
     };
+
+    // Enable Fixed Foveated Rendering on Meta Quest 3 / 3S when supported by the runtime.
+    uint32_t extCount = 0;
+    xrEnumerateInstanceExtensionProperties(nullptr, 0, &extCount, nullptr);
+    std::vector<XrExtensionProperties> availExts(extCount, {XR_TYPE_EXTENSION_PROPERTIES});
+    if (extCount > 0) xrEnumerateInstanceExtensionProperties(nullptr, extCount, &extCount, availExts.data());
+    auto hasExt = [&](const char* name) {
+        for (const auto& ep : availExts) if (strcmp(ep.extensionName, name) == 0) return true;
+        return false;
+    };
+    if (hasExt(XR_FB_FOVEATION_EXTENSION_NAME) &&
+        hasExt(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME) &&
+        hasExt(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME)) {
+        extensions.push_back(XR_FB_FOVEATION_EXTENSION_NAME);
+        extensions.push_back(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME);
+        extensions.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+        g_hasFoveationExt = true;
+    }
 
     XrInstanceCreateInfoAndroidKHR createInfoAndroid;
     createInfoAndroid.type = XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR;
@@ -393,7 +416,42 @@ bool OpenXRContext::CreateSwapchains() {
         scInfo.arraySize = 1;
         scInfo.mipCount = 1;
 
-        xrCreateSwapchain(m_session, &scInfo, &m_swapchains[i]);
+        XrSwapchainCreateInfoFoveationFB fovCreateInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB};
+        fovCreateInfo.next = nullptr;
+        fovCreateInfo.flags = XR_SWAPCHAIN_CREATE_FOVEATION_SCALED_BIN_BIT_FB;
+        scInfo.next = g_hasFoveationExt ? &fovCreateInfo : nullptr;
+
+        XrResult eyeScRes = xrCreateSwapchain(m_session, &scInfo, &m_swapchains[i]);
+        if (XR_FAILED(eyeScRes) && g_hasFoveationExt) {
+            // Fallback without foveation if runtime rejects scaled bin flag.
+            scInfo.next = nullptr;
+            xrCreateSwapchain(m_session, &scInfo, &m_swapchains[i]);
+        } else if (g_hasFoveationExt) {
+            if (!g_xrCreateFoveationProfileFB) {
+                xrGetInstanceProcAddr(m_instance, "xrCreateFoveationProfileFB", (PFN_xrVoidFunction*)&g_xrCreateFoveationProfileFB);
+                xrGetInstanceProcAddr(m_instance, "xrDestroyFoveationProfileFB", (PFN_xrVoidFunction*)&g_xrDestroyFoveationProfileFB);
+                xrGetInstanceProcAddr(m_instance, "xrUpdateSwapchainFB", (PFN_xrVoidFunction*)&g_xrUpdateSwapchainFB);
+            }
+            if (g_xrCreateFoveationProfileFB && g_xrUpdateSwapchainFB) {
+                XrFoveationLevelProfileCreateInfoFB levelInfo{XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
+                levelInfo.next = nullptr;
+                levelInfo.level = XR_FOVEATION_LEVEL_HIGH_FB;
+                levelInfo.verticalOffset = 0.0f;
+                levelInfo.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
+                XrFoveationProfileCreateInfoFB profInfo{XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB};
+                profInfo.next = &levelInfo;
+                XrFoveationProfileFB profile = XR_NULL_HANDLE;
+                if (XR_SUCCEEDED(g_xrCreateFoveationProfileFB(m_session, &profInfo, &profile))) {
+                    XrSwapchainStateFoveationFB fovState{XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB};
+                    fovState.next = nullptr;
+                    fovState.flags = 0;
+                    fovState.profile = profile;
+                    XrResult upRes = g_xrUpdateSwapchainFB(m_swapchains[i], (XrSwapchainStateBaseHeaderFB*)&fovState);
+                    LOGI("OpenXR Fixed Foveated Rendering (HIGH) eye %u: %d", i, (int)upRes);
+                    if (g_xrDestroyFoveationProfileFB) g_xrDestroyFoveationProfileFB(profile);
+                }
+            }
+        }
 
         uint32_t imgCount = 0;
         xrEnumerateSwapchainImages(m_swapchains[i], 0, &imgCount, nullptr);
@@ -779,8 +837,8 @@ void OpenXRContext::RenderEyes(void (*renderCallback)(int eyeIndex, const VREyeV
 
         float width = tanRight - tanLeft;
         float height = tanUp - tanDown;
-        float zNear = 0.05f;
-        float zFar = 1000.0f;
+        float zNear = 0.12f;
+        float zFar = 512.0f;
 
         memset(eyeView.projectionMatrix.m, 0, sizeof(eyeView.projectionMatrix.m));
         eyeView.projectionMatrix.m[0] = 2.0f / width;
@@ -795,6 +853,11 @@ void OpenXRContext::RenderEyes(void (*renderCallback)(int eyeIndex, const VREyeV
         RealGLES::Viewport(0, 0, eyeView.width, eyeView.height);
 
         renderCallback((int)eye, eyeView);
+
+        // On Adreno TBDR (Quest 3S), discard depth+stencil attachments before unbinding the eye FBO
+        // so the GPU never writes ~40 MB/frame of transient depth data back to system RAM.
+        static const GLenum kDiscardDepthStencil[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, kDiscardDepthStencil);
 
         RealGLES::BindFramebuffer(GL_FRAMEBUFFER, 0);
 

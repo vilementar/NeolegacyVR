@@ -253,7 +253,21 @@ void UIControl_PlayerSkinPreview::render(IggyCustomDrawCallbackRegion *region)
 
 	// Base scale on height of this control
 	// Potentially we might want separate x & y scales here
+#ifdef __ANDROID__
+	// Clip the 3D player paperdoll strictly to its black preview box and keep scale
+	// proportional to box height so Steve never pokes outside the Inventory frame.
+	int scX = (int)region->x0;
+	int scY = (int)(m_fScreenHeight - region->y1);
+	int scW = (int)width;
+	int scH = (int)height;
+	if (scW > 0 && scH > 0) {
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(scX, scY, scW, scH);
+	}
+	ss = std::min(width * 0.40f, height * 0.36f);
+#else
 	ss = width / (m_fScreenWidth / m_fScreenHeight);
+#endif
 
 	glScalef(-ss, ss, ss);
 	glRotatef(180, 0, 0, 1);
@@ -301,6 +315,9 @@ void UIControl_PlayerSkinPreview::render(IggyCustomDrawCallbackRegion *region)
 	glPopMatrix();
 	Lighting::turnOff();
 	glDisable(GL_RESCALE_NORMAL);
+#ifdef __ANDROID__
+	glDisable(GL_SCISSOR_TEST);
+#endif
 }
 
 // 4J Stu - Modified version of MobRenderer::render that does not require an actual entity

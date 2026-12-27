@@ -210,6 +210,14 @@ void PreStitchedTextureMap::makeTextureAnimated(TexturePack *texturePack, Stitch
 
 	wstring animString = texturePack->getAnimationString(textureFileName, path, true);
 
+#ifdef __ANDROID__
+	if (textureFileName == L"fire_0" || textureFileName == L"fire_1" || textureFileName == L"water" || textureFileName == L"water_flow" || textureFileName == L"lava")
+	{
+		app.DebugPrintf("[ANIM SETUP] name=%ls animLen=%zu tex=(%d,%d %dx%d) path=%ls\n",
+			textureFileName.c_str(), animString.size(), tex->getX(), tex->getY(), tex->getWidth(), tex->getHeight(), path.c_str());
+	}
+#endif
+
 	if(!animString.empty())
 	{
 		wstring filename = path + textureFileName + extension;
@@ -218,10 +226,21 @@ void PreStitchedTextureMap::makeTextureAnimated(TexturePack *texturePack, Stitch
 		vector<Texture *> *frames = TextureManager::getInstance()->createTextures(filename, m_mipMap);
 		if (frames == nullptr || frames->empty())
 		{
+#ifdef __ANDROID__
+			app.DebugPrintf("[ANIM SETUP] EMPTY FRAMES for %ls (file=%ls)\n", textureFileName.c_str(), filename.c_str());
+#endif
 			return; // Couldn't load a texture, skip it
 		}
 
 		Texture *first = frames->at(0);
+
+#ifdef __ANDROID__
+		if (textureFileName == L"fire_0" || textureFileName == L"fire_1" || textureFileName == L"water" || textureFileName == L"water_flow" || textureFileName == L"lava")
+		{
+			app.DebugPrintf("[ANIM SETUP] LOADED %ls frames=%zu first=%dx%d\n",
+				textureFileName.c_str(), frames->size(), first->getWidth(), first->getHeight());
+		}
+#endif
 
 #ifndef _CONTENT_PACKAGE
 		if(first->getWidth() != tex->getWidth() || first->getHeight() != tex->getHeight())
@@ -262,6 +281,15 @@ void PreStitchedTextureMap::cycleAnimationFrames()
 		texture->cycleFrames();
 	}
 #ifdef __ANDROID__
+	static int s_cycleEntryLogs = 0;
+	if (s_cycleEntryLogs < 6 && name == L"terrain")
+	{
+		++s_cycleEntryLogs;
+		app.DebugPrintf("[ANIM CYCLE] name=%ls animCnt=%zu stitch=%p %dx%d\n",
+			name.c_str(), animatedTextures.size(), stitchResult,
+			stitchResult ? stitchResult->getWidth() : 0,
+			stitchResult ? stitchResult->getHeight() : 0);
+	}
 	// On Android, Texture::blit() updates the CPU ByteBuffer only (immediateUpdate is false
 	// for the stitched atlas), so push the updated atlas to GLES for animated water/fire/lava.
 	// IMPORTANT: throttle per-map (not a single shared static counter!), otherwise terrain
@@ -274,7 +302,7 @@ void PreStitchedTextureMap::cycleAnimationFrames()
 		if ((++tick & 1) == 0)
 		{
 			static int s_animDiagTerrain = 0;
-			if (s_animDiagTerrain < 2 && stitchResult->getHeight() > 256 && tick >= 4)
+			if (s_animDiagTerrain < 2 && name == L"terrain" && tick >= 2)
 			{
 				++s_animDiagTerrain;
 				ByteBuffer* db = stitchResult->getData(0);

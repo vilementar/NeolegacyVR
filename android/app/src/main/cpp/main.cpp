@@ -1458,11 +1458,15 @@ static void RenderEyeCallback(int eyeIndex, const VREyeView& eyeView) {
     RealGLES::ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDisable(GL_SCISSOR_TEST);
     {
-        float clearCol[4] = { 0.065f, 0.075f, 0.095f, 1.0f };
-        if (app.GetGameStarted()) {
-            C4JRender::Instance().GetFogColor(clearCol);
+        static float s_lastClearCol[4] = { 0.065f, 0.075f, 0.095f, 1.0f };
+        if (eyeIndex == 0) {
+            if (app.GetGameStarted()) {
+                C4JRender::Instance().GetFogColor(s_lastClearCol);
+            } else {
+                s_lastClearCol[0] = 0.065f; s_lastClearCol[1] = 0.075f; s_lastClearCol[2] = 0.095f; s_lastClearCol[3] = 1.0f;
+            }
         }
-        RealGLES::ClearColor(clearCol[0], clearCol[1], clearCol[2], 1.0f);
+        RealGLES::ClearColor(s_lastClearCol[0], s_lastClearCol[1], s_lastClearCol[2], 1.0f);
     }
     RealGLES::Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
@@ -1498,19 +1502,6 @@ static void RenderEyeCallback(int eyeIndex, const VREyeView& eyeView) {
             DrawVRVignette(s_vignetteIntensity, eyeView.width, eyeView.height);
         }
 
-        // Checkpoint: capture real terrain frame once to verify rendering without stalling render thread
-        static bool s_hasCapturedTerrainScreenshot = false;
-        if (eyeIndex == 0 && !s_hasCapturedTerrainScreenshot) {
-            static int s_gameplayFrames = 0;
-            if (++s_gameplayFrames >= 180) {
-                s_hasCapturedTerrainScreenshot = true;
-                EnsureDirectory("/sdcard/Android/data/com.minecraft.legacy.vr/files/screenshots");
-                C4JRender::SaveScreenshotBMP(
-                    "/sdcard/Android/data/com.minecraft.legacy.vr/files/screenshots/terrain_frame_fixed.bmp",
-                    eyeView.width, eyeView.height
-                );
-            }
-        }
     } else {
         // UI Menu rendered via 4J UIController & IggyPlayerDraw on Floating UI Quad
         static uint32_t s_menuLogCounter = 0;
@@ -1622,6 +1613,7 @@ static void RenderEyeCallback(int eyeIndex, const VREyeView& eyeView) {
         static int s_hunger = 20, s_level = 0;
         static float s_expProgress = 0.0f;
         static bool s_isCreative = false;
+        static float s_handBrightness = 1.0f;
         static int s_heldItemId = 0, s_heldItemCount = 0;
         static char s_heldItemNameBuf[64] = {};
         static const char* s_heldItemName = nullptr;
@@ -1651,6 +1643,17 @@ static void RenderEyeCallback(int eyeIndex, const VREyeView& eyeView) {
                     s_level       = pMinecraft->player->experienceLevel;
                     s_expProgress = pMinecraft->player->experienceProgress;
                     s_isCreative = pMinecraft->player->abilities.instabuild;
+                    if (pMinecraft->level) {
+                        int bx = (int)floorf((float)pMinecraft->player->x);
+                        int by = (int)floorf((float)pMinecraft->player->y);
+                        int bz = (int)floorf((float)pMinecraft->player->z);
+                        int rawLight = pMinecraft->level->getRawBrightness(bx, by, bz);
+                        if (rawLight < 0) rawLight = 0;
+                        if (rawLight > 15) rawLight = 15;
+                        s_handBrightness = 0.18f + 0.82f * powf((float)rawLight / 15.0f, 1.35f);
+                    } else {
+                        s_handBrightness = 1.0f;
+                    }
 
                     if (pMinecraft->player->inventory) {
                         s_selectedSlot = pMinecraft->player->inventory->selected;
@@ -1748,10 +1751,28 @@ static void RenderEyeCallback(int eyeIndex, const VREyeView& eyeView) {
                                 };
                                 if (s_heldItemId >= 0 && s_heldItemId < (int)(sizeof(s_knownNames)/sizeof(s_knownNames[0])))
                                     s_heldItemName = s_knownNames[s_heldItemId];
-                                else if (s_heldItemId >= 256 && s_heldItemId <= 280)
-                                    s_heldItemName = "Tool / Weapon";
-                                else
-                                    s_heldItemName = "Minecraft Item";
+                                else {
+                                    const unsigned int descId = curItem->getDescriptionId();
+                                    const wchar_t* locStr = app.GetString((int)descId);
+                                    std::wstring descW = locStr ? locStr : L"Item";
+                                    size_t nlen = std::min((size_t)63, descW.length());
+                                    for (size_t c = 0; c < nlen; ++c) {
+                                        wchar_t ch = descW[c];
+                                        if (ch < 128) s_heldItemNameBuf[c] = (char)ch;
+                                        else if (ch == 0x0104) s_heldItemNameBuf[c] = 'A'; else if (ch == 0x0105) s_heldItemNameBuf[c] = 'a';
+                                        else if (ch == 0x0106) s_heldItemNameBuf[c] = 'C'; else if (ch == 0x0107) s_heldItemNameBuf[c] = 'c';
+                                        else if (ch == 0x0118) s_heldItemNameBuf[c] = 'E'; else if (ch == 0x0119) s_heldItemNameBuf[c] = 'e';
+                                        else if (ch == 0x0141) s_heldItemNameBuf[c] = 'L'; else if (ch == 0x0142) s_heldItemNameBuf[c] = 'l';
+                                        else if (ch == 0x0143) s_heldItemNameBuf[c] = 'N'; else if (ch == 0x0144) s_heldItemNameBuf[c] = 'n';
+                                        else if (ch == 0x00D3) s_heldItemNameBuf[c] = 'O'; else if (ch == 0x00F3) s_heldItemNameBuf[c] = 'o';
+                                        else if (ch == 0x015A) s_heldItemNameBuf[c] = 'S'; else if (ch == 0x015B) s_heldItemNameBuf[c] = 's';
+                                        else if (ch == 0x0179 || ch == 0x017B) s_heldItemNameBuf[c] = 'Z';
+                                        else if (ch == 0x017A || ch == 0x017C) s_heldItemNameBuf[c] = 'z';
+                                        else s_heldItemNameBuf[c] = ' ';
+                                    }
+                                    s_heldItemNameBuf[nlen] = '\0';
+                                    s_heldItemName = (nlen > 0) ? s_heldItemNameBuf : "Item";
+                                }
                             }
                         }
                     }
@@ -1767,7 +1788,7 @@ static void RenderEyeCallback(int eyeIndex, const VREyeView& eyeView) {
         VRGuiRaycast::Instance().RenderHandsAndWristHUD(
             relLeftCtrl, relRightCtrl, s_skinTex, s_widgetTex, s_iconsTex, s_terrainTex, s_itemsTex, appViewProj,
             s_selectedSlot, s_hotbarSlots, s_health, s_maxHealth, s_hunger, s_level, s_expProgress,
-            s_heldItemId, s_heldItemCount, s_heldItemName, nullptr, s_isCreative
+            s_heldItemId, s_heldItemCount, s_heldItemName, nullptr, s_isCreative, s_handBrightness
         );
 
         // Right-palm control hints removed per user request.
@@ -1929,6 +1950,33 @@ void android_main(android_app* appState) {
     // Stage 5.5.1: AndroidNetLayer Init (LAN multiplayer transport)
     LOG_STAGE_START("Stage 5.5.1: AndroidNetLayer Init");
     AndroidNetLayer::Initialize();
+    if (appState && appState->activity && appState->activity->externalDataPath) {
+        std::string srvPath = std::string(appState->activity->externalDataPath) + "/server.cfg";
+        FILE* sf = fopen(srvPath.c_str(), "r");
+        if (sf) {
+            char sline[128] = {0};
+            if (fgets(sline, sizeof(sline), sf)) {
+                std::string addr(sline);
+                while (!addr.empty() && (addr.back() == '\r' || addr.back() == '\n' || addr.back() == ' ')) addr.pop_back();
+                if (!addr.empty()) {
+                    std::string host = addr;
+                    int port = ANDROID_NET_DEFAULT_PORT;
+                    size_t colon = addr.rfind(':');
+                    if (colon != std::string::npos) {
+                        host = addr.substr(0, colon);
+                        int parsed = atoi(addr.substr(colon + 1).c_str());
+                        if (parsed > 0 && parsed < 65536) port = parsed;
+                    }
+                    strncpy(g_pendingLanJoinIP, host.c_str(), sizeof(g_pendingLanJoinIP) - 1);
+                    g_pendingLanJoinPort = port;
+                    g_pendingLanJoin = true;
+                    __android_log_print(ANDROID_LOG_INFO, "MCLegacy", "[ONLINE] Queued Direct Connect to %s:%d", g_pendingLanJoinIP, g_pendingLanJoinPort);
+                }
+            }
+            fclose(sf);
+            remove(srvPath.c_str());
+        }
+    }
     LOG_STAGE_OK("Stage 5.5.1: AndroidNetLayer Init");
 
     // Stage 5.5.5: Main Thread TLS Init (Must happen before ANY models/blocks use Vec3/Tesselator)
@@ -2479,7 +2527,7 @@ void android_main(android_app* appState) {
             // Always-active: menu/pause + UI navigation from left stick
             if (leftCtrl.buttonMenu)      buttons |= _360_JOY_BUTTON_START;
             if (rightCtrl.stickClick)     buttons |= _360_JOY_BUTTON_BACK;  // recenter / UI back
-            if (leftCtrl.stickClick)      buttons |= _360_JOY_BUTTON_LTHUMB; // sprint
+            // Left stick click = Sneak / Fly Down (RTHUMB)
 
             // Left stick D-pad emulation (menu navigation + hotbar row selection)
             if (leftCtrl.stickY > 0.5f)   buttons |= _360_JOY_BUTTON_DPAD_UP    | _360_JOY_BUTTON_LSTICK_UP;
@@ -2487,23 +2535,27 @@ void android_main(android_app* appState) {
             if (leftCtrl.stickX < -0.5f)  buttons |= _360_JOY_BUTTON_DPAD_LEFT  | _360_JOY_BUTTON_LSTICK_LEFT;
             if (leftCtrl.stickX > 0.5f)   buttons |= _360_JOY_BUTTON_DPAD_RIGHT | _360_JOY_BUTTON_LSTICK_RIGHT;
 
-            // Right stick Y → hotbar slot cycle with hysteresis + 220ms cooldown (prevents rapid skipping)
+            // Hotbar single-step navigation: 1 press/flick = exactly 1 slot (no auto-repeat).
             static int s_hotbarDir = 0;
-            static auto s_lastHotbarStep = std::chrono::steady_clock::now();
+            static bool s_wasLeftGripHotbar = false;
             if (!isMenuOpen) {
                 int newDir = s_hotbarDir;
                 if (rightCtrl.stickY > 0.65f) newDir = 1;
                 else if (rightCtrl.stickY < -0.65f) newDir = -1;
                 else if (fabsf(rightCtrl.stickY) < 0.35f) newDir = 0;
-                auto nowHotbar = std::chrono::steady_clock::now();
-                auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(nowHotbar - s_lastHotbarStep).count();
-                if (newDir != 0 && (newDir != s_hotbarDir || elapsedMs >= 240)) {
+                if (newDir != 0 && newDir != s_hotbarDir) {
                     buttons |= (newDir > 0) ? _360_JOY_BUTTON_DPAD_RIGHT : _360_JOY_BUTTON_DPAD_LEFT;
-                    s_lastHotbarStep = nowHotbar;
                 }
                 s_hotbarDir = newDir;
+                // Left grip (former crouch button) advances hotbar by 1 slot per press.
+                const bool leftGripDown = (leftCtrl.grip > 0.5f && !leftCtrl.buttonA);
+                if (leftGripDown && !s_wasLeftGripHotbar) {
+                    buttons |= _360_JOY_BUTTON_DPAD_RIGHT;
+                }
+                s_wasLeftGripHotbar = leftGripDown;
             } else {
                 s_hotbarDir = 0;
+                s_wasLeftGripHotbar = (leftCtrl.grip > 0.5f);
             }
 
             // A and RT always active: menu confirm in menus (ACTION_MENU_A mask
@@ -2522,8 +2574,8 @@ void android_main(android_app* appState) {
                 if (leftCtrl.trigger  > 0.5f) buttons |= _360_JOY_BUTTON_LT;   // Place/Use
                 if (leftCtrl.buttonA)         buttons |= _360_JOY_BUTTON_X;    // Crafting
                 if (leftCtrl.buttonB)         buttons |= _360_JOY_BUTTON_Y;    // Inventory
-                // Left grip = Sneak/Fly-Down (RTHUMB)
-                if (leftCtrl.grip > 0.4f && !leftCtrl.buttonA) buttons |= _360_JOY_BUTTON_RTHUMB;
+                // Left stick click = Sneak / Fly-Down (RTHUMB)
+                if (leftCtrl.stickClick) buttons |= _360_JOY_BUTTON_RTHUMB;
                 // Right grip = RB
                 if (rightCtrl.grip > 0.4f)    buttons |= _360_JOY_BUTTON_RB;
             }

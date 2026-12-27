@@ -188,8 +188,84 @@ wstring AbstractTexturePack::getAnimationString(const wstring &textureName, cons
 	return getAnimationString(textureName, path);
 }
 
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+extern AAssetManager* g_AssetManager;
+#endif
+
 wstring AbstractTexturePack::getAnimationString(const wstring &textureName, const wstring &path)
 {
+#ifdef __ANDROID__
+	if (g_AssetManager)
+	{
+		// Convert path + textureName + ".txt" to forward-slash UTF-8 asset path.
+		auto toUtf8Slashes = [](const wstring& ws) {
+			std::string s;
+			s.reserve(ws.size());
+			for (wchar_t ch : ws) {
+				char c = (ch == L'\\') ? '/' : (char)(ch & 0x7F);
+				if (c == '/' && !s.empty() && s.back() == '/') continue;
+				s.push_back(c);
+			}
+			while (!s.empty() && s.front() == '/') s.erase(s.begin());
+			return s;
+		};
+		std::string rel = toUtf8Slashes(path + textureName + L".txt");
+		std::string candidates[3] = {
+			"res/TitleUpdate/res/" + rel,
+			"Common/res/TitleUpdate/res/" + rel,
+			"res/" + rel
+		};
+		std::string data;
+		bool found = false;
+		for (int i = 0; i < 3; ++i)
+		{
+			AAsset* asset = AAssetManager_open(g_AssetManager, candidates[i].c_str(), AASSET_MODE_BUFFER);
+			if (asset)
+			{
+				off_t len = AAsset_getLength(asset);
+				if (len > 0)
+				{
+					data.resize((size_t)len);
+					AAsset_read(asset, &data[0], (size_t)len);
+				}
+				AAsset_close(asset);
+				found = true;
+				break;
+			}
+		}
+		if (found)
+		{
+			wstring result;
+			std::string line;
+			for (size_t i = 0; i <= data.size(); ++i)
+			{
+				char c = (i < data.size()) ? data[i] : '\n';
+				if (c == '\r' || c == '\n')
+				{
+					size_t a = line.find_first_not_of(" \t");
+					if (a != std::string::npos)
+					{
+						size_t b = line.find_last_not_of(" \t");
+						if (!result.empty()) result.append(L",");
+						for (size_t j = a; j <= b; ++j) result.push_back((wchar_t)(unsigned char)line[j]);
+					}
+					line.clear();
+				}
+				else
+				{
+					line.push_back(c);
+				}
+			}
+			if (result.empty())
+			{
+				// Empty .txt (e.g. fire_1.txt, water_flow.txt, lava_flow.txt) means sequential frames.
+				return L"0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31";
+			}
+			return result;
+		}
+	}
+#endif
 	wstring animationDefinitionFile = textureName + L".txt";
 
 	bool requiresFallback = !hasFile(L"\\" + textureName + L".png", false);

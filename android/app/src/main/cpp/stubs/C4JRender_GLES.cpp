@@ -318,6 +318,7 @@ static std::unordered_set<GLuint> s_mipmappedTextures;
 // Bit 0 = params initialized, Bit 1 = lightmap (LINEAR + CLAMP)
 static std::unordered_map<GLuint, uint8_t> s_texParamCache;
 static std::unordered_map<GLuint, std::pair<int, int>> s_gpuTexSize;
+static uint64_t s_glStateGen = 1;
 static GLuint s_boundTexLayer[4] = {0, 0, 0, 0};
 
 int C4JRender::TextureCreate() {
@@ -340,6 +341,7 @@ void C4JRender::InvalidateTextureCache() noexcept {
     // Zeros every cached layer so the next TextureBind() call will unconditionally
     // re-issue glBindTexture, preventing stale cache after external bind (e.g. IggyRenderGLES).
     memset(s_boundTexLayer, 0, sizeof(s_boundTexLayer));
+    ++s_glStateGen;
 }
 
 void C4JRender::TextureFree(int idx) {
@@ -531,6 +533,15 @@ void C4JRender::TextureDataUpdate(int xoffset, int yoffset, int width, int heigh
         }
         if (!upgraded) {
             glTexSubImage2D(GL_TEXTURE_2D, level, xoffset, yoffset, width, height, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        }
+        // Regenerate mipmaps ONCE after the first animated terrain atlas update so mip levels
+        // 1 & 2 replace static red fire placeholders without stalling every frame.
+        if (level == 0 && m_currentTexture > 0 && width >= 256 && height >= 512) {
+            static std::unordered_set<GLuint> s_animMipRefreshed;
+            GLuint texU = (GLuint)m_currentTexture;
+            if (s_mipmappedTextures.count(texU) > 0 && s_animMipRefreshed.insert(texU).second) {
+                glGenerateMipmap(GL_TEXTURE_2D);
+            }
         }
         // Do NOT call glGenerateMipmap() inside TextureDataUpdate: regenerating mipmaps on the
         // 256x512 terrain atlas 10x/sec stalls the Quest 3S GPU and drops FPS from ~45 to ~14.
@@ -827,7 +838,7 @@ bool C4JRender::CBuffCall(int index, bool full) {
         auto& cb = it->second;
 
         if (cb.needsUpload && !cb.recordedData.empty() && cb.vertexCount > 0) {
-            if (s_frameUploadMs < 4.0 || cb.vao == 0 || cb.uploadedVertexCount == 0) {
+            if (s_frameUploadMs < 2.0 || cb.vao == 0 || cb.uploadedVertexCount == 0) {
                 uploadData = std::move(cb.recordedData);
                 uploadVertexCount = cb.vertexCount;
                 uploadVertType = cb.vertType;
@@ -906,35 +917,111 @@ bool C4JRender::CBuffCall(int index, bool full) {
     bool isWaterChunk = isTerrainChunk && m_blendEnable;
     bool transparentQueue = isWaterChunk || (!isTerrainChunk && ((m_colour[3] < 0.999f) || m_blendEnable));
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
+    // GL state cache — cuts thousands of redundant driver calls per frame on Adreno 740.
+    static uint64_t s_lastGen = 0;
+    static GLuint s_cachedProg = 0;
+    static int s_cachedDepthTest = -1;
+    static int s_cachedDepthMask = -1;
+    static int s_cachedCull = -1;
+    static int s_cachedBlend = -1;
+    static GLenum s_cachedBlendSrc = 0;
+    static GLenum s_cachedBlendDst = 0;
+    static int s_cachedUseTex = -1;
+    static int s_cachedUseLight = -1;
+    static float s_cachedAlphaCutoff = -1.0f;
+    static float s_cachedColor[4] = {-1,-1,-1,-1};
+    static int s_cachedFogEnable = -1;
+    static int s_cachedFogMode = -1;
+    static float s_cachedFogNear = -1.0f;
+    static float s_cachedFogFar = -1.0f;
+    static float s_cachedFogDensity = -1.0f;
+    static float s_cachedFogColor[4] = {-1,-1,-1,-1};
+    static float s_cachedTexMat[16] = {0};
+    static bool s_texMatValid = false;
+    static int s_cachedLighting = -1;
+    static float s_cachedProj[16] = {0};
+    static bool s_projValid = false;
+
+    if (s_lastGen != s_glStateGen) {
+        s_lastGen = s_glStateGen;
+        s_cachedProg = 0;
+        s_cachedDepthTest = -1;
+        s_cachedDepthMask = -1;
+        s_cachedCull = -1;
+        s_cachedBlend = -1;
+        s_cachedBlendSrc = 0;
+        s_cachedBlendDst = 0;
+        s_cachedUseTex = -1;
+        s_cachedUseLight = -1;
+        s_cachedAlphaCutoff = -1.0f;
+        s_cachedColor[0] = -1.0f;
+        s_cachedFogEnable = -1;
+        s_cachedFogMode = -1;
+        s_cachedFogNear = -1.0f;
+        s_cachedFogFar = -1.0f;
+        s_cachedFogDensity = -1.0f;
+        s_cachedFogColor[0] = -1.0f;
+        s_cachedLighting = -1;
+        s_projValid = false;
+        s_texMatValid = false;
+        glActiveTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindSampler(1, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
+
+    if (s_cachedDepthTest != 1) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        s_cachedDepthTest = 1;
+    }
     // Z-only prepass: GameRenderer sets m_blendSrc=GL_ZERO/m_blendDst=GL_ONE to pre-fill the depth buffer
     // for water without writing colour. In that pass we MUST write depth — otherwise the prepass is a no-op.
     bool isZOnlyPass = (m_blendSrc == GL_ZERO && m_blendDst == GL_ONE);
-    glDepthMask(((!transparentQueue && (isTerrainChunk || m_depthMask)) || isZOnlyPass) ? GL_TRUE : GL_FALSE);
-
-    if (transparentQueue) {
-        // Water surfaces visible from both sides (critical when underwater looking up!)
-        glDisable(GL_CULL_FACE);
-    } else if (isTerrainChunk) {
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
-        glFrontFace(GL_CCW); // Minecraft chunk quads are emitted in Counter-Clockwise order
-    } else {
-        // Sky dome / uncompressed display lists: do not cull backface
-        glDisable(GL_CULL_FACE);
+    int wantDepthMask = (((!transparentQueue && (isTerrainChunk || m_depthMask)) || isZOnlyPass) ? 1 : 0);
+    if (s_cachedDepthMask != wantDepthMask) {
+        glDepthMask(wantDepthMask ? GL_TRUE : GL_FALSE);
+        s_cachedDepthMask = wantDepthMask;
     }
 
-    glUseProgram(m_program);
+    int wantCull = (!transparentQueue && isTerrainChunk) ? 1 : 0;
+    if (s_cachedCull != wantCull) {
+        if (wantCull) {
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+            glFrontFace(GL_CCW); // Minecraft chunk quads are emitted in Counter-Clockwise order
+        } else {
+            glDisable(GL_CULL_FACE);
+        }
+        s_cachedCull = wantCull;
+    }
+
+    if (s_cachedProg != m_program) {
+        glUseProgram(m_program);
+        glUniform1i(m_uTexture, 0);
+        glUniform1i(m_uLightmap, 1);
+        s_cachedProg = m_program;
+    }
 
     ThreadRenderState& ts = GetThreadState();
     Matrix4 mv = ts.modelViewStack.top() * drawModelView;
     glUniformMatrix4fv(m_uModelView, 1, GL_FALSE, mv.m);
-    glUniformMatrix4fv(m_uProjection, 1, GL_FALSE, ts.projectionStack.top().m);
-    if (m_uTexMatrix >= 0) glUniformMatrix4fv(m_uTexMatrix, 1, GL_FALSE, ts.textureStack.top().m);
+    const float* projPtr = ts.projectionStack.top().m;
+    if (!s_projValid || memcmp(s_cachedProj, projPtr, sizeof(s_cachedProj)) != 0) {
+        glUniformMatrix4fv(m_uProjection, 1, GL_FALSE, projPtr);
+        memcpy(s_cachedProj, projPtr, sizeof(s_cachedProj));
+        s_projValid = true;
+    }
+    if (m_uTexMatrix >= 0) {
+        const float* tmPtr = ts.textureStack.top().m;
+        if (!s_texMatValid || memcmp(s_cachedTexMat, tmPtr, sizeof(s_cachedTexMat)) != 0) {
+            glUniformMatrix4fv(m_uTexMatrix, 1, GL_FALSE, tmPtr);
+            memcpy(s_cachedTexMat, tmPtr, sizeof(s_cachedTexMat));
+            s_texMatValid = true;
+        }
+    }
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindSampler(0, 0);
     int useTex = 0;
     GLuint boundTex0 = m_defaultWhiteTex;
     if (m_currentTexture > 0) {
@@ -944,55 +1031,81 @@ bool C4JRender::CBuffCall(int index, bool full) {
         boundTex0 = (GLuint)m_lastValidTexture;
         useTex = 1;
     }
-    glBindTexture(GL_TEXTURE_2D, boundTex0);
-    s_boundTexLayer[0] = boundTex0;
-    glUniform1i(m_uUseTexture, useTex);
-    glUniform1i(m_uTexture, 0);
+    if (s_boundTexLayer[0] != boundTex0) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, boundTex0);
+        s_boundTexLayer[0] = boundTex0;
+    }
+    if (s_cachedUseTex != useTex) {
+        glUniform1i(m_uUseTexture, useTex);
+        s_cachedUseTex = useTex;
+    }
 
     // [SMOOTH LIGHTING ARM64] Bind lightmap on GL_TEXTURE1 and activate smooth vertex lighting
-    glUniform1i(m_uLightmap, 1);
-    glUniform1i(m_uUseLightmap, (m_currentVertexTexture > 0) ? 1 : 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindSampler(1, 0);
+    int wantUseLight = (m_currentVertexTexture > 0) ? 1 : 0;
+    if (s_cachedUseLight != wantUseLight) {
+        glUniform1i(m_uUseLightmap, wantUseLight);
+        s_cachedUseLight = wantUseLight;
+    }
     GLuint boundTex1 = (m_currentVertexTexture > 0) ? (GLuint)m_currentVertexTexture : m_defaultWhiteTex;
-    glBindTexture(GL_TEXTURE_2D, boundTex1);
-    s_boundTexLayer[1] = boundTex1;
-    glActiveTexture(GL_TEXTURE0);
+    if (s_boundTexLayer[1] != boundTex1) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, boundTex1);
+        s_boundTexLayer[1] = boundTex1;
+        glActiveTexture(GL_TEXTURE0);
+    }
 
     // 1. Blending & Alpha Cutoff
+    int wantBlend = m_blendEnable ? 1 : 0;
+    if (s_cachedBlend != wantBlend) {
+        if (wantBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+        s_cachedBlend = wantBlend;
+    }
+    float wantCutoff;
     if (m_blendEnable) {
-        glEnable(GL_BLEND);
-        glBlendFunc(m_blendSrc, m_blendDst);
-        glUniform1f(m_uAlphaCutoff, 0.01f);
-    } else {
-        glDisable(GL_BLEND);
-        if (isTerrainChunk) {
-            // Cutout threshold for chunk meshes: discards transparent pixels in glass, leaves, foliage, torches
-            glUniform1f(m_uAlphaCutoff, 0.1f);
-        } else {
-            glUniform1f(m_uAlphaCutoff, m_alphaTestEnable ? (m_alphaCutoff > 0.0f ? m_alphaCutoff : 0.1f) : 0.0f);
+        if (s_cachedBlendSrc != (GLenum)m_blendSrc || s_cachedBlendDst != (GLenum)m_blendDst) {
+            glBlendFunc(m_blendSrc, m_blendDst);
+            s_cachedBlendSrc = m_blendSrc;
+            s_cachedBlendDst = m_blendDst;
         }
+        wantCutoff = 0.01f;
+    } else if (isTerrainChunk) {
+        wantCutoff = 0.1f;
+    } else {
+        wantCutoff = m_alphaTestEnable ? (m_alphaCutoff > 0.0f ? m_alphaCutoff : 0.1f) : 0.0f;
+    }
+    if (s_cachedAlphaCutoff != wantCutoff) {
+        glUniform1f(m_uAlphaCutoff, wantCutoff);
+        s_cachedAlphaCutoff = wantCutoff;
     }
 
     static const float s_whiteColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float gcol[4];
     if (isTerrainChunk) {
-        glUniform4fv(m_uGlobalColor, 1, s_whiteColor); // Chunks have baked vertex lighting
+        memcpy(gcol, s_whiteColor, sizeof(gcol));
     } else if (transparentQueue) {
-        // Water/transparent lists: keep alpha, but pin RGB to white so dark renderSky doesn't tint water
-        float waterColor[4] = { 1.0f, 1.0f, 1.0f, m_colour[3] };
-        glUniform4fv(m_uGlobalColor, 1, waterColor);
+        gcol[0] = 1.0f; gcol[1] = 1.0f; gcol[2] = 1.0f; gcol[3] = m_colour[3];
     } else {
-        glUniform4fv(m_uGlobalColor, 1, m_colour); // Sky/uncompressed lists use m_colour set by glColor3f
+        memcpy(gcol, m_colour, sizeof(gcol));
+    }
+    if (memcmp(s_cachedColor, gcol, sizeof(gcol)) != 0) {
+        glUniform4fv(m_uGlobalColor, 1, gcol);
+        memcpy(s_cachedColor, gcol, sizeof(gcol));
     }
 
     // Fog & Lighting uniforms
-    glUniform1i(m_uFogEnable, m_fogEnable ? 1 : 0);
-    glUniform1i(m_uFogMode, m_fogMode);
-    glUniform1f(m_uFogStart, m_fogNear);
-    glUniform1f(m_uFogEnd, m_fogFar);
-    glUniform1f(m_uFogDensity, m_fogDensity);
-    glUniform4fv(m_uFogColor, 1, m_fogColor);
-    glUniform1i(m_uLightingEnable, m_lightingEnable ? 1 : 0);
+    int wantFog = m_fogEnable ? 1 : 0;
+    if (s_cachedFogEnable != wantFog) { glUniform1i(m_uFogEnable, wantFog); s_cachedFogEnable = wantFog; }
+    if (s_cachedFogMode != m_fogMode) { glUniform1i(m_uFogMode, m_fogMode); s_cachedFogMode = m_fogMode; }
+    if (s_cachedFogNear != m_fogNear) { glUniform1f(m_uFogStart, m_fogNear); s_cachedFogNear = m_fogNear; }
+    if (s_cachedFogFar != m_fogFar) { glUniform1f(m_uFogEnd, m_fogFar); s_cachedFogFar = m_fogFar; }
+    if (s_cachedFogDensity != m_fogDensity) { glUniform1f(m_uFogDensity, m_fogDensity); s_cachedFogDensity = m_fogDensity; }
+    if (memcmp(s_cachedFogColor, m_fogColor, sizeof(s_cachedFogColor)) != 0) {
+        glUniform4fv(m_uFogColor, 1, m_fogColor);
+        memcpy(s_cachedFogColor, m_fogColor, sizeof(s_cachedFogColor));
+    }
+    int wantLight = m_lightingEnable ? 1 : 0;
+    if (s_cachedLighting != wantLight) { glUniform1i(m_uLightingEnable, wantLight); s_cachedLighting = wantLight; }
 
     static int s_waterDiagLogs = 0;
     if (isWaterChunk && !isZOnlyPass && s_waterDiagLogs < 4) {
@@ -1027,7 +1140,6 @@ bool C4JRender::CBuffCall(int index, bool full) {
 
     glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, drawVertexCount);
-    glBindVertexArray(0);
 
     return true;
 }
@@ -1037,6 +1149,7 @@ void C4JRender::CBuffCallMultiple(int *pListArray, int count) {
     for (int i = 0; i < count; ++i) {
         CBuffCall(pListArray[i], true);
     }
+    glBindVertexArray(0);
 }
 
 bool C4JRender::CBuffCallCutOut(int index, bool full) {
@@ -1169,6 +1282,8 @@ bool C4JRender::CBuffCallCutOut(int index, bool full) {
     glDrawArrays(GL_TRIANGLES, 0, drawVertexCount);
     glBindVertexArray(0);
 
+    // CBuffCallCutOut mutates GL state directly; invalidate CBuffCall cache.
+    ++s_glStateGen;
     return true;
 }
 
@@ -1297,25 +1412,8 @@ void C4JRender::DrawVertices(ePrimitiveType PrimitiveType, int count, void *data
 
     glDrawArrays(glMode, 0, (GLsizei)s_converted.size());
 
-    static int s_itemGlDiagLogs = 0;
-    if (!m_isVRActive && s_itemGlDiagLogs < 6 && s_converted.size() >= 4 && s_converted.size() <= 120) {
-        ++s_itemGlDiagLogs;
-        const StandardVertex& v0 = s_converted[0];
-        const Matrix4& pj = ts.projectionStack.top();
-        const Matrix4& mv = ts.modelViewStack.top();
-        char ibuf[384];
-        snprintf(ibuf, sizeof(ibuf),
-            "[ITEM GL DIAG] #%d cnt=%zu tex=%d(b=%u) fog=%d bl=%d(0x%X,0x%X) dt=%d dm=%d at=%d(%.2f) col=(%.2f,%.2f,%.2f,%.2f) v0=(%.1f,%.1f,%.1f uv=%.3f,%.3f rgb=%u,%u,%u) pj=(%.4f,%.4f,%.4f) mv=(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f) err=0x%X",
-            s_itemGlDiagLogs, s_converted.size(), m_currentTexture, boundTex0,
-            (int)m_fogEnable, (int)m_blendEnable, m_blendSrc, m_blendDst,
-            (int)m_depthTestEnable, (int)m_depthMask, (int)m_alphaTestEnable, alphaCutoff,
-            m_colour[0], m_colour[1], m_colour[2], m_colour[3],
-            v0.x, v0.y, v0.z, v0.u, v0.v, v0.r, v0.g, v0.b,
-            pj.m[0], pj.m[5], pj.m[10],
-            mv.m[0], mv.m[5], mv.m[10], mv.m[12], mv.m[13], mv.m[14],
-            glGetError());
-        WriteLogToFile("GL", ibuf);
-    }
+    // Mark CBuffCall GL state cache dirty after immediate draws.
+    ++s_glStateGen;
 
     static int s_drawDiagLogs = 0;
     if (s_drawDiagLogs < 12 && (int)s_converted.size() >= 12) {

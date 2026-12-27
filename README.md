@@ -14,26 +14,29 @@ Right now, this repository is based on an **older snapshot of NeoLegacy** that I
 ## What Works Right Now
 
 - **Native OpenXR VR (Meta Quest 3 / 3S)** — stereoscopic rendering at **100%** of the recommended eye resolution.
-- **Android Launcher** — includes a **language selector** (`Polski`, `English`, `Deutsch`, `Español`, `Français`, `Italiano`, `Português`, `Русский`, `日本語`), skin selector, and nickname setting.
-- **Playable 3D World (GLES 3.2)** — proper block textures and lighting (RGBA lightmap), **16× anisotropic filtering** with mipmaps (`GL_NEAREST` magnification for crisp pixel art up close, smooth oblique/distant surfaces), sun, moon, and fog-matched sky clear color.
+- **Android Launcher** — includes a **language selector** (`Polski`, `English`, `Deutsch`, `Español`, `Français`, `Italiano`, `Português`, `Русский`, `日本語`), skin selector, nickname setting, world import/export, and an experimental **Direct Connect (`IP:Port`)** option for LAN/online NeoLegacy VR hosts (Java/Bedrock servers use a different protocol and are not supported).
+- **Playable 3D World (GLES 3.2)** — proper block textures, animated **fire, water, and lava** (loaded directly from APK assets via `AAssetManager`), **16× anisotropic filtering** with mipmaps (`GL_NEAREST` magnification for crisp pixel art up close, smooth oblique/distant surfaces), sun, moon, fog-matched sky clear color, and improved depth precision (`zNear = 0.12`, `zFar = 512.0`).
+- **VR Performance Optimizations (Meta Quest 3 / 3S)** — OpenXR **Fixed Foveated Rendering (`XR_FB_foveation` HIGH)** for eye buffers (UI remains unfoveated), `glInvalidateFramebuffer` on Adreno TBDR to skip transient depth/stencil writeback, `CBuffCall` GL state caching, clouds disabled by default in VR, throttled headless Ruffle readback, and `FAR` render distance support.
 - **VR Controls:**
   - movement follows your **head direction** (HMD gaze),
-  - **right controller** independently aims, breaks, and places blocks,
+  - **right controller** independently aims, breaks, and places blocks (hands & held item now react to world light level),
+  - **left stick click** crouches / sneaks,
+  - **left grip** steps the hotbar forward (1 press = 1 slot), **right stick Y** steps 1 slot per flick (no auto-repeat),
   - right-stick snap turning (disabled while menus are open),
   - authentic **left-wrist hotbar** with a single-line held item name (Creative mode hides hearts, hunger, and XP),
   - right **`B`** button backs out of Settings and other menus.
-- **Headless Ruffle UI (Vulkan/wgpu)** — runs the original Legacy Console Edition `.swf` menus using the authentic **Mojangles** font with Android system fallback (`Roboto-Regular`) for Polish and extended diacritics.
+- **Headless Ruffle UI (Vulkan/wgpu)** — runs the original Legacy Console Edition `.swf` menus using the regular **Mojangles.ttf** font with Android system fallback (`Roboto-Regular`) for Polish and extended diacritics, with Ruffle's auto-drawn yellow focus rectangle suppressed (`set_suppress_auto_highlight(true)`).
+- **Inventory / Creative / 3D Player Preview** — fixed disappearing custom-draw regions in Ruffle (`iggy_*` placeholders are temporarily unhidden when querying bounds and re-hidden before rendering), fixed inside-out 3D block icons (`GL_BLEND = false` + `depthMask = true` for solid blocks), and clipped/scaled the 3D player paperdoll inside its preview box.
 - **Native Audio (`miniaudio`)** — UI sounds, footsteps, digging, mobs, and world audio loaded directly from APK assets (`assets/sound/`).
 - **World Saves** — local saving and the Load World list work.
 - **Meta Quest System Keyboard** — hooked up via Android `InputMethodManager` (world name, chat, etc.).
 
 ## Known Issues (WIP)
 
-- **Fire & animated textures** — fire currently does not display its texture properly (visual glitches), and water can occasionally flicker.
-- **Inventory / Creative item icons** — item icons inside slots still do not display properly (missing icons / glint artifacts).
-- **VR laser & `+` menu cursor** — the `+` crosshair is not perfectly centered with the right controller laser, selecting items with the laser is unreliable, and a stray yellow focus box tracks the cursor.
-- **FPS drops / stuttering** — occasional frame drops still occur (especially with Ruffle/Creative menus open).
-- **Minor UI/rendering issues** — occasional leftover `FJ_Label` / `FJ_Html*` text or rare eye mismatches during specific scene transitions.
+- **Missing / broken item & tool textures** — not all textures (especially certain tools/items) display properly yet.
+- **Mob & player lighting / shadows** — mobs and the player model do not react properly to shadows/darkness yet and stay rendered at full brightness.
+- **Performance / occasional stuttering** — performance is much better with foveated rendering and TBDR/state-cache optimizations, though occasional frame drops can still happen in heavy areas or menus.
+- **Minor UI/rendering issues** — occasional leftover `FJ_Label` / `FJ_Html*` text, minor cursor/focus quirks, and rare graphical glitches during scene transitions.
 
 ---
 

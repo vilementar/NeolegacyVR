@@ -315,6 +315,10 @@ void IUIScene_AbstractContainerMenu::handleEnchantButton(int slot, int iPad) {
 	}
 };
 
+#ifdef __ANDROID__
+extern "C" bool VR_GetMenuCursorPos(int* outX, int* outY);
+#endif
+
 void IUIScene_AbstractContainerMenu::onMouseTick()
 {
 	// Frame-rate independent cursor input, normalized to a 60Hz reference frame.
@@ -353,6 +357,27 @@ void IUIScene_AbstractContainerMenu::onMouseTick()
 
 	// Get current pointer position.
 	UIVec2D vPointerPos = m_pointerPos;
+
+#ifdef __ANDROID__
+	// Sync C++ container pointer directly with the VR right-controller laser so
+	// slot highlighting, tooltips, and A/RT/LT/Y clicks hit the exact slot under the laser.
+	{
+		int vrX = -1, vrY = -1;
+		if (VR_GetMenuCursorPos(&vrX, &vrY))
+		{
+			float sw = (float)ui.getScreenWidth();
+			float sh = (float)ui.getScreenHeight();
+			float mw = (float)getMovieWidth();
+			float mh = (float)getMovieHeight();
+			if (sw > 0.0f && sh > 0.0f && mw > 0.0f && mh > 0.0f)
+			{
+				vPointerPos.x = (float)vrX * (mw / sw);
+				vPointerPos.y = (float)vrY * (mh / sh);
+				m_bPointerDrivenByMouse = true;
+			}
+		}
+	}
+#endif
 
 	// Offset to image centre.
 	vPointerPos.x += m_fPointerImageOffsetX;
@@ -785,6 +810,9 @@ void IUIScene_AbstractContainerMenu::onMouseTick()
 			// 4J - TomK - only if this particular component allows so!
 #ifdef _WINDOWS64
 			if((g_KBMInput.IsMouseGrabbed() || !g_KBMInput.IsKBMActive()) && CanHaveFocus(eSectionUnderPointer))
+#elif defined __ANDROID__
+			// Keep the SWF cursor dead-center on the VR right-controller laser when raycasting.
+			if(!m_bPointerDrivenByMouse && CanHaveFocus(eSectionUnderPointer))
 #else
 			if(CanHaveFocus(eSectionUnderPointer))
 #endif

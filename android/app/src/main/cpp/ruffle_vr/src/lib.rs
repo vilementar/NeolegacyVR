@@ -472,6 +472,8 @@ pub unsafe extern "C" fn ruffle_vr_player_create(
     let mut executor = executor;
     if let Ok(mut p) = player.lock() {
         p.set_window_mode("transparent");
+        // Suppress Ruffle's auto-drawn yellow accessibility focus rectangle; LCE SWFs draw their own focus outlines.
+        p.set_suppress_auto_highlight(true);
         // Stage device fonts BEFORE preload so AS3 text layout finds them immediately.
         if let Ok(fonts) = STAGED_FONTS.lock() {
             for f in fonts.iter() {

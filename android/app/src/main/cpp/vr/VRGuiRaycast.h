@@ -94,7 +94,8 @@ public:
         int heldItemCount,
         const char* heldItemName,
         const char* heldItemDesc,
-        bool isCreative = false
+        bool isCreative = false,
+        float handBrightness = 1.0f
     );
 
     // Floating chat window that follows the player, transparent, appears only on new messages or typing

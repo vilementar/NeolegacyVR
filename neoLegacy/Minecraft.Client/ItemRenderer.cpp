@@ -383,9 +383,25 @@ void ItemRenderer::renderGuiItem(Font *font, Textures *textures, shared_ptr<Item
         glRotatef(180.0f + 30.0f, 1.0f, 0.0f, 0.0f);	// Rotate round x axis (centre at origin)
         glRotatef(45.0f, 0.0f, 1.0f, 0.0f);				// Rotate round y axis (centre at origin)
 #endif
-		// 4J-PB - pass the alpha value in - the grass block render has the top surface coloured differently to the rest of the block
+        // 4J-PB - pass the alpha value in - the grass block render has the top surface coloured differently to the rest of the block
         glRotatef(-90.0f, 0.0f, 1.0f, 0.0f);
+#ifdef __ANDROID__
+        // UIScene::_customDrawSlotControl enables GL_BLEND before calling us; C4JRender
+        // treats any blended draw as transparent (depthMask=false), causing back faces of
+        // 3D inventory blocks to overwrite front faces ("inside-out" blocks). Force opaque
+        // depth-writing for solid 3D block icons.
+        const bool forceOpaque3D = (fAlpha >= 0.999f) && tile->isSolidRender(false);
+        if (forceOpaque3D) {
+            RenderManager.StateSetBlendEnable(false);
+            RenderManager.StateSetDepthMask(true);
+        }
         tileRenderer->renderTile(tile, itemAuxValue, 1, fAlpha, useCompiled);
+        if (forceOpaque3D) {
+            RenderManager.StateSetBlendEnable(true);
+        }
+#else
+        tileRenderer->renderTile(tile, itemAuxValue, 1, fAlpha, useCompiled);
+#endif
 
         glPopMatrix();
 		PIXEndNamedEvent();

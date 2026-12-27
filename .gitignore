@@ -1,0 +1,69 @@
+# Build outputs & caches
+.gradle/
+.gradle-cache/
+build/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+android/app/src/main/cpp/ruffle_vr/target/
+**/obj/
+**/bin/
+**/x64/
+**/Debug/
+**/Release/
+
+# Packages & binaries
+*.apk
+*.aab
+*.o
+*.a
+*.so
+*.lib
+*.dll
+*.exe
+*.jks
+*.keystore
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+*.out
+*.err
+tgt.txt
+logs/
+scratch/
+
+# Game assets & media (not redistributed in this repository)
+android/app/src/main/assets/
+neoLegacy/Minecraft.Client/Common/res/
+neoLegacy/Minecraft.Client/DurangoMedia/
+neoLegacy/Minecraft.Client/OrbisMedia/
+neoLegacy/Minecraft.Client/PS3Media/
+neoLegacy/Minecraft.Client/PSVitaMedia/
+neoLegacy/Minecraft.Client/Windows64Media/
+neoLegacy/Minecraft.Client/PS4_GAME/
+neoLegacy/Minecraft.Client/music/
+neoLegacy/Minecraft.Client/sce_sys/
+!neoLegacy/Minecraft.Client/Windows64Media/loc/
+!neoLegacy/Minecraft.Client/Windows64Media/loc/*.xml
+!neoLegacy/Minecraft.Client/PSVitaMedia/strings.h
+*.arc
+*.xwb
+*.xsb
+*.xgs
+*.pck
+*.swf
+*.binka
+
+# Archived / reference folders
+scaleform_archive/
+
+# IDE & OS
+.idea/
+.vscode/
+.vs/
+*.iml
+.DS_Store
+Thumbs.db

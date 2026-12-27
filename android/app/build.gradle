@@ -1,0 +1,76 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.minecraft.legacy.vr'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.minecraft.legacy.vr"
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0-quest3"
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags "-std=c++17 -fexceptions -frtti -w"
+                arguments "-DANDROID_STL=c++_shared",
+                          "-DANDROID_TOOLCHAIN=clang",
+                          "-DANDROID_ARM_NEON=TRUE"
+            }
+        }
+    }
+
+    buildFeatures {
+        prefab true
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs = [
+                'src/main/assets',
+                '../../neoLegacy/Minecraft.Client/Common/Media/MediaWindows64'
+            ]
+        }
+    }
+
+    aaptOptions {
+        noCompress 'ogg', 'png', 'tga', 'wav', 'mp3', 'swf', 'arc', 'col', 'm4a', 'pck', 'loc', 'ttf'
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:*.h:*.cpp:*.sln:*.vcxproj*:Colours:Leaderboards:Telemetry:Trial:zlib'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            debuggable true
+            jniDebuggable true
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
+
+dependencies {
+    implementation 'org.khronos.openxr:openxr_loader_for_android:1.1.41'
+}

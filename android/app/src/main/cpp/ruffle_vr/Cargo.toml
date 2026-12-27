@@ -1,0 +1,27 @@
+[package]
+name = "ruffle_vr"
+version = "0.1.0"
+edition = "2021"
+description = "Headless Vulkan/wgpu Ruffle bridge for Minecraft Legacy VR (OpenXR + GLES)."
+publish = false
+
+[lib]
+name = "ruffle_vr"
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+
+# Same pinned Ruffle fork & rev as MCLCE-Android / MCLCE-iOS
+[dependencies]
+swf                 = { git = "https://github.com/dtentiion/ruffle", rev = "ed72d5d25" }
+ruffle_render       = { git = "https://github.com/dtentiion/ruffle", rev = "ed72d5d25" }
+ruffle_core         = { git = "https://github.com/dtentiion/ruffle", rev = "ed72d5d25" }
+ruffle_common       = { git = "https://github.com/dtentiion/ruffle", rev = "ed72d5d25" }
+ruffle_render_wgpu  = { git = "https://github.com/dtentiion/ruffle", rev = "ed72d5d25" }
+wgpu                = "27"
+pollster            = "0.4"
+tracing             = { version = "0.1", features = ["max_level_info", "release_max_level_info"] }
+tracing-subscriber  = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter"] }

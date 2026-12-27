@@ -65,3 +65,9 @@ Build the debug APK:
 cd android
 ./gradlew assembleDebug --max-workers=3
 ```
+
+---
+
+## Development Note (AI Assistance)
+
+Parts of this project were developed with the help of AI. The Legacy Console Edition / NeoLegacy codebase is quite complex, and AI helped a lot with understanding it and getting things working quickly. Some areas of the code currently look noticeably AI-written, and they will be cleaned up and refactored over time — for now, the main priority was simply getting a playable build up and running.

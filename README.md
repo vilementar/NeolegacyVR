@@ -44,9 +44,6 @@ This repository contains **only the clean source and build files** required to c
 - `android/` — Android/OpenXR VR shell (Gradle project, Java launcher & `VRActivity`, native C++ OpenXR layer, GLES 3.2 renderer, VR controls, audio bridge, Ruffle bridge, and Rust crate `ruffle_vr`).
 - `neoLegacy/` — minimal **LCE NeoLegacy** engine source tree required by `android/app/src/main/cpp/CMakeLists.txt`: `Minecraft.Client/`, `Minecraft.World/`, `include/`, `cmake/` helper scripts, `Windows64Media/loc/*.xml`, and `PSVitaMedia/strings.h` (unused console platforms such as PS3/Orbis/Durango/Windows64 and Boost 1.53 are excluded).
 
-> **Note:** `android/` alone cannot compile without `neoLegacy/`, because CMake compiles the core Minecraft game logic directly from `../neoLegacy`.  
-> Game assets (`android/app/src/main/assets/`, including `MediaWindows64.arc`, textures, audio, and `.swf` files) are **not included** due to copyright and GitHub file size limits.
-
 ---
 
 ## Building (Quick Overview)
